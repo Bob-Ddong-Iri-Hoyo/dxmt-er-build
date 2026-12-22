@@ -1,10 +1,11 @@
 # Third-Party Notices
 
-This project builds a modified DXMT `v0.80` runtime. Each component remains
+This project builds modified DXMT runtimes for `v0.80` and `v0.81`. Each component remains
 subject to its own license; no ownership of third-party code is claimed.
 
 ## Components
 
+- **DXMT v0.81** — see `LICENSES/DXMT-LICENSE` and `COPYING.LIB`.
 - **DXMT v0.80** — originally distributed under the MIT License. The original
   terms are preserved in `LICENSE.OLD`. DXMT patches and the patched runtime
   retain the applicable DXMT notices in `LICENSES/DXMT-LICENSE` and

@@ -1,12 +1,9 @@
-#!/bin/sh
+#!/usr/bin/env bash
 set -eu
 
 ROOT="${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-DXMT_TAG="${DXMT_TAG:-v0.80}"
-DXMT_SRC="${DXMT_SRC:-$ROOT/sources/dxmt-$DXMT_TAG}"
-DXMT_BUILD="${DXMT_BUILD:-$ROOT/build}"
+source "$ROOT/scripts/dxmt-version.sh"
 WINE_BUILD="${WINE_BUILD:-$ROOT/wine-build/build64}"
-DXMT_RUNTIME="${DXMT_RUNTIME:-$ROOT/dxmt-runtime}"
 LLVM_NATIVE="${LLVM_NATIVE:-$ROOT/toolchains/llvm}"
 PACKAGE_ARTIFACT="${PACKAGE_ARTIFACT:-1}"
 
@@ -21,9 +18,12 @@ if [ ! -d "$ROOT/toolchains/llvm-mingw/bin" ] || [ ! -d "$LLVM_NATIVE" ]; then
     "$ROOT/scripts/fetch-toolchains.sh"
 fi
 
-if [ ! -f "$DXMT_SRC/build-win64.txt" ]; then
-    DXMT_TAG="$DXMT_TAG" DXMT_SRC="$DXMT_SRC" "$ROOT/scripts/fetch-dxmt.sh"
+if [[ -e "$DXMT_RUNTIME/share/licenses/SOURCE-PROVENANCE.txt" ]]; then
+    check_runtime_version "$DXMT_VARIANT"
 fi
+export DXMT_TAG DXMT_SRC PATCH
+"$ROOT/scripts/fetch-dxmt.sh"
+echo "Building $DXMT_TAG in $DXMT_BUILD for $DXMT_RUNTIME"
 
 export PATH="$ROOT/toolchains/llvm-mingw/bin:/usr/local/opt/llvm/bin:/opt/homebrew/opt/llvm/bin:/usr/local/bin:/usr/local/sbin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
 SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)}"
@@ -38,10 +38,18 @@ unset CXXFLAGS
 unset LDFLAGS
 unset CPPFLAGS
 
-rm -rf "$DXMT_BUILD/build-win64-local" "$DXMT_BUILD/build-win32-local" "$DXMT_RUNTIME"
+# Reuse only this tag's Meson directories on subsequent builds.
+setup_meson() {
+    local directory="$1"
+    shift
+    if [[ -f "$directory/meson-private/coredata.dat" ]]; then
+        set -- --reconfigure "$@"
+    fi
+    meson setup "$@" "$directory" "$DXMT_SRC"
+}
 mkdir -p "$DXMT_RUNTIME/x86_64-windows" "$DXMT_RUNTIME/i386-windows" "$DXMT_RUNTIME/x86_64-unix"
 
-meson setup \
+setup_meson "$DXMT_BUILD/build-win64-local" \
 --cross-file "$DXMT_SRC/build-win64.txt" \
 -Dnative_llvm_path="$LLVM_NATIVE" \
 -Dwine_build_path="$WINE_BUILD" \
@@ -50,23 +58,19 @@ meson setup \
 -Denable_nvapi=true \
 -Denable_nvngx=true \
 -Denable_tests=false \
---buildtype release \
-"$DXMT_BUILD/build-win64-local" \
-"$DXMT_SRC"
+--buildtype release
 
-meson compile -C "$DXMT_BUILD/build-win64-local" -j "$(sysctl -n hw.ncpu)"
+meson compile -C "$DXMT_BUILD/build-win64-local" -j "${DXMT_JOBS:-$(sysctl -n hw.ncpu)}"
 
-meson setup \
+setup_meson "$DXMT_BUILD/build-win32-local" \
 --cross-file "$DXMT_SRC/build-win32.txt" \
 -Dwine_build_path="$WINE_BUILD" \
 -Dwine_builtin_dll=true \
 -Ddxmt_debug=false \
 -Denable_tests=false \
---buildtype release \
-"$DXMT_BUILD/build-win32-local" \
-"$DXMT_SRC"
+--buildtype release
 
-meson compile -C "$DXMT_BUILD/build-win32-local" -j "$(sysctl -n hw.ncpu)"
+meson compile -C "$DXMT_BUILD/build-win32-local" -j "${DXMT_JOBS:-$(sysctl -n hw.ncpu)}"
 
 copy_one() {
     src_file="$(find "$1" -name "$2" -type f | head -n 1)"

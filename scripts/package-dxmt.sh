@@ -1,55 +1,30 @@
 #!/usr/bin/env bash
-set -eu
+set -euo pipefail
 
 ROOT="${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-DXMT_TAG="${DXMT_TAG:-v0.80}"
-DXMT_RUNTIME="${DXMT_RUNTIME:-$ROOT/dxmt-runtime}"
+source "$ROOT/scripts/dxmt-version.sh"
 ARTIFACT_DIR="${ARTIFACT_DIR:-$ROOT/artifacts}"
+check_runtime_version
 
-if [ ! -d "$DXMT_RUNTIME/x86_64-windows" ]; then
-  echo "missing DXMT runtime: $DXMT_RUNTIME" >&2
-  echo "run ./scripts/build-dxmt.sh first, or set DXMT_RUNTIME" >&2
-  exit 1
-fi
-
-if [ ! -f "$DXMT_RUNTIME/LICENSE" ] || [ ! -f "$DXMT_RUNTIME/COPYING.LIB" ] || \
-   [ ! -f "$DXMT_RUNTIME/LICENSE.OLD" ] || [ ! -d "$DXMT_RUNTIME/share/licenses" ]; then
-  DXMT_TAG="$DXMT_TAG" DXMT_RUNTIME="$DXMT_RUNTIME" \
-    WINE_BUILD="${WINE_BUILD:-}" WINE_SOURCE="${WINE_SOURCE:-}" \
-    "$ROOT/scripts/stage-dxmt-licenses.sh"
-fi
-
-artifact_tag="$(printf '%s' "$DXMT_TAG" | tr '/ ' '--')"
-artifact="dxmt-$artifact_tag-builtin.tar.gz"
-package_root="${artifact%.tar.gz}"
-
+package_root="dxmt-$DXMT_TAG-builtin"
+artifact="$package_root.tar.gz"
 mkdir -p "$ARTIFACT_DIR"
-rm -f "$ARTIFACT_DIR/$artifact" "$ARTIFACT_DIR/$artifact.sha256"
-
-tmp_dir="$ROOT/.package-tmp"
-rm -rf "$tmp_dir"
-mkdir -p "$tmp_dir"
-rsync -a --delete --exclude='.DS_Store' "$DXMT_RUNTIME/" "$tmp_dir/$package_root/"
-
-for license_file in LICENSE COPYING.LIB LICENSE.OLD THIRD_PARTY_NOTICES.md; do
-  if [[ ! -f "$DXMT_RUNTIME/$license_file" ]]; then
-    echo "missing staged runtime license file: $DXMT_RUNTIME/$license_file" >&2
-    exit 1
-  fi
-  cp "$DXMT_RUNTIME/$license_file" "$tmp_dir/$package_root/$license_file"
+tmp_dir="$(mktemp -d "$ARTIFACT_DIR/.package-$DXMT_TAG.XXXXXX")"
+trap 'rm -rf "$tmp_dir"' EXIT
+dest="$tmp_dir/$package_root"
+mkdir -p "$dest"/{x86_64-windows,i386-windows,x86_64-unix,share}
+for arch in x86_64-windows i386-windows; do
+  cp -p "$DXMT_RUNTIME/$arch"/{d3d10core,d3d11,dxgi,winemetal}.dll "$dest/$arch/"
 done
+cp -p "$DXMT_RUNTIME/x86_64-unix/winemetal.so" "$dest/x86_64-unix/"
+cp -p "$DXMT_RUNTIME"/{LICENSE,COPYING.LIB,LICENSE.OLD,THIRD_PARTY_NOTICES.md} "$dest/"
+cp -Rp "$DXMT_RUNTIME/share/licenses" "$dest/share/"
 
 (
   cd "$tmp_dir"
-  tar -czf "$ARTIFACT_DIR/$artifact" "$package_root"
-)
-
-rm -rf "$tmp_dir"
-
-(
-  cd "$ARTIFACT_DIR"
+  COPYFILE_DISABLE=1 tar -czf "$artifact" "$package_root"
   shasum -a 256 "$artifact" > "$artifact.sha256"
 )
-
+mv "$tmp_dir/$artifact" "$tmp_dir/$artifact.sha256" "$ARTIFACT_DIR/"
 echo "$ARTIFACT_DIR/$artifact"
 cat "$ARTIFACT_DIR/$artifact.sha256"

@@ -1,0 +1,153 @@
+diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
+index 9c4b6f3..87549cd 100644
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -237,6 +237,7 @@ enum SM50_SHADER_METAL_VERSION {
+ enum SM50_SHADER_FLAG {
+   SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO = 1 << 0,
+   SM50_SHADER_FLAG_DEFUSE_FMA = 1 << 1,
++  SM50_SHADER_FLAG_SANITIZE_OUTPUT = 1 << 2,
+ };
+
+ struct SM50_SHADER_COMMON_DATA {
+diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
+index ce009f9..1549301 100644
+--- a/src/airconv/dxbc_converter.cpp
++++ b/src/airconv/dxbc_converter.cpp
+@@ -15,6 +15,8 @@
+ #include "llvm/Support/raw_ostream.h"
+ #include <bit>
+ #include <memory>
++#include <cstdlib>
++#include <cstring>
+ #include <string>
+ #include <vector>
+
+@@ -353,6 +355,10 @@ llvm::Error convert_dxbc_pixel_shader(
+     SignatureContext sig_ctx(prologue, epilogue, func_signature, resource_map);
+     sig_ctx.dual_source_blending = pso_dual_source_blending;
+     sig_ctx.disable_depth_output = pso_disable_depth_output;
++    if (shader_flags & SM50_SHADER_FLAG_SANITIZE_OUTPUT) {
++      const char *disabled = std::getenv("DXMT_DISABLE_OUTPUT_SANITIZE");
++      sig_ctx.sanitize_output = !disabled || std::strcmp(disabled, "0") == 0;
++    }
+     sig_ctx.pull_mode_reg_mask = shader_info->pull_mode_reg_mask;
+     sig_ctx.unorm_output_reg_mask = pso_unorm_output_reg_mask;
+     sig_ctx.pso_sample_mask = pso_sample_mask;
+diff --git a/src/airconv/dxbc_converter.hpp b/src/airconv/dxbc_converter.hpp
+index 238ff2d..c96fab1 100644
+--- a/src/airconv/dxbc_converter.hpp
++++ b/src/airconv/dxbc_converter.hpp
+@@ -254,6 +254,7 @@ struct SignatureContext {
+   SM50_SHADER_IA_INPUT_LAYOUT_DATA *ia_layout;
+   bool dual_source_blending;
+   bool disable_depth_output;
++  bool sanitize_output = false;
+   bool skip_vertex_output;
+   uint32_t pull_mode_reg_mask;
+   uint32_t unorm_output_reg_mask;
+diff --git a/src/airconv/dxbc_signature.cpp b/src/airconv/dxbc_signature.cpp
+index 792518e..014e603 100644
+--- a/src/airconv/dxbc_signature.cpp
++++ b/src/airconv/dxbc_signature.cpp
+@@ -606,10 +606,12 @@ void handle_signature_ps(
+           ctx.epilogue.Add([=](llvm::Value *ret, IOHelper &io) -> llvm::Expected<llvm::Value *> {
+             return io.PopulateOutputFixUnorm(reg, mask, ret, assigned_index);
+           });
+-        else
++        else {
++          const bool sanitize = ctx.sanitize_output && type == RegisterComponentType::Float;
+           ctx.epilogue.Add([=](llvm::Value *ret, IOHelper &io) -> llvm::Expected<llvm::Value *> {
+-            return io.PopulateOutput(reg, mask, ret, assigned_index);
++            return io.PopulateOutput(reg, mask, ret, assigned_index, sanitize);
+           });
++        }
+       });
+       break;
+     }
+diff --git a/src/airconv/nt/air_builder.hpp b/src/airconv/nt/air_builder.hpp
+index 9942013..24a6566 100644
+--- a/src/airconv/nt/air_builder.hpp
++++ b/src/airconv/nt/air_builder.hpp
+@@ -596,6 +596,21 @@ public:
+     return builder.CreateSelect(CreateIsNaN(Operand), Constant::getNullValue(Operand->getType()), Operand);
+   };
+
++  Value *
++  getNonFiniteToZero(Value *Operand) {
++    auto OperandType = Operand->getType();
++    llvm::Value *BitsAbs = getInt(0x7fffffffu);
++    llvm::Value *BitsInf = getInt(0x7f800000u);
++    llvm::Type *TyCast = getIntTy();
++    if (auto TyVec = dyn_cast<llvm::FixedVectorType>(OperandType)) {
++      BitsAbs = builder.CreateVectorSplat(TyVec->getNumElements(), BitsAbs);
++      BitsInf = builder.CreateVectorSplat(TyVec->getNumElements(), BitsInf);
++      TyCast = getIntTy(TyVec->getNumElements());
++    }
++    auto NonFinite = builder.CreateICmpUGE(builder.CreateAnd(builder.CreateBitCast(Operand, TyCast), BitsAbs), BitsInf);
++    return builder.CreateSelect(NonFinite, Constant::getNullValue(OperandType), Operand);
++  };
++
+   std::string getTypeOverloadSuffix(Type *Ty, Signedness Sign = Signedness::DontCare);
+
+ protected:
+diff --git a/src/airconv/nt/dxbc_io_helper.cpp b/src/airconv/nt/dxbc_io_helper.cpp
+index 624cba4..0e7bfe2 100644
+--- a/src/airconv/nt/dxbc_io_helper.cpp
++++ b/src/airconv/nt/dxbc_io_helper.cpp
+@@ -322,9 +322,12 @@ IOHelper::CreateCoverageMaskOutputRegister() {
+ }
+
+ llvm::Value *
+-IOHelper::PopulateOutput(uint32_t from_reg, uint32_t mask, llvm::Value *StructRet, uint32_t to_element) {
++IOHelper::PopulateOutput(uint32_t from_reg, uint32_t mask, llvm::Value *StructRet, uint32_t to_element, bool sanitize) {
+   auto desired_type = function->getReturnType()->getStructElementType(to_element);
+-  auto value = ToDesiredTypeFromIntVec4(LoadFromArrayAt(io.output.ptr_int4, air.getInt(from_reg)), desired_type, mask);
++  llvm::Value *bits = LoadFromArrayAt(io.output.ptr_int4, air.getInt(from_reg));
++  if (sanitize)
++    bits = ir.CreateBitCast(air.getNonFiniteToZero(ir.CreateBitCast(bits, types._float4)), types._int4);
++  auto value = ToDesiredTypeFromIntVec4(bits, desired_type, mask);
+   return ir.CreateInsertValue(StructRet, value, {to_element});
+ }
+
+diff --git a/src/airconv/nt/dxbc_io_helper.hpp b/src/airconv/nt/dxbc_io_helper.hpp
+index deeb400..0f97750 100644
+--- a/src/airconv/nt/dxbc_io_helper.hpp
++++ b/src/airconv/nt/dxbc_io_helper.hpp
+@@ -46,7 +46,7 @@ public:
+   llvm::Error CreateCoverageMaskOutputRegister();
+
+   llvm::Value *
+-  PopulateOutput(uint32_t FromRegister, uint32_t Mask, llvm::Value *StructRet, uint32_t AtElement);
++  PopulateOutput(uint32_t FromRegister, uint32_t Mask, llvm::Value *StructRet, uint32_t AtElement, bool Sanitize = false);
+
+   llvm::Value *
+   PopulateOutputFixUnorm(uint32_t FromRegister, uint32_t Mask, llvm::Value *StructRet, uint32_t AtElement);
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index e11d16c..bd24036 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -18,6 +18,8 @@ getGlobalShaderFlag() {
+       shader_flag |= SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO;
+     if (Config::getInstance().getOption<bool>("d3d11.defuseFma", false))
+       shader_flag |= SM50_SHADER_FLAG_DEFUSE_FMA;
++    if (Config::getInstance().getOption<bool>("d3d11.sanitizeOutput", false))
++      shader_flag |= SM50_SHADER_FLAG_SANITIZE_OUTPUT;
+   });
+   return shader_flag;
+ };
+diff --git a/src/util/config/config.cpp b/src/util/config/config.cpp
+index 36cc140..8f20c22 100644
+--- a/src/util/config/config.cpp
++++ b/src/util/config/config.cpp
+@@ -41,6 +41,10 @@ namespace dxmt {
+
+
+   const static ProfileList g_profiles = {{
++    /** Eternal Return */
++    { R"(\\EternalReturn\.exe$)", {{
++      { "d3d11.sanitizeOutput", "True" },
++    }} },
+     { R"(\\(GenshinImpact|YuanShen|ZenlessZoneZero)\.exe$)", {{
+       { "dxgi.customDeviceDesc",   "AMD Radeon Pro 5300M" },
+       { "dxgi.customVendorId",     "1002" },

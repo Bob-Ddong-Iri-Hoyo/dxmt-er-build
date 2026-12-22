@@ -2,9 +2,8 @@
 set -eu
 
 ROOT="${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-DXMT_TAG="${DXMT_TAG:-v0.80}"
+source "$ROOT/scripts/dxmt-version.sh"
 APP_WINE="${APP_WINE:-/Applications/Wine Stable.app/Contents/Resources/wine}"
-DXMT_RUNTIME="${DXMT_RUNTIME:-$ROOT/dxmt-runtime}"
 BACKUP_ROOT="${BACKUP_ROOT:-$ROOT/backups}"
 
 if [ ! -d "$DXMT_RUNTIME/x86_64-windows" ]; then
@@ -13,6 +12,7 @@ if [ ! -d "$DXMT_RUNTIME/x86_64-windows" ]; then
   exit 1
 fi
 
+check_runtime_version
 STAMP="$(date +%Y%m%d-%H%M%S)"
 backup_tag="$(printf '%s' "$DXMT_TAG" | tr '/ ' '--')"
 BACKUP="$BACKUP_ROOT/wine-stable-builtin-before-$backup_tag-builtin-$STAMP"

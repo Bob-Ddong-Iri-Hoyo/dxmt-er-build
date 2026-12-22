@@ -2,9 +2,12 @@
 set -eu
 
 ROOT="${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+source "$ROOT/scripts/dxmt-version.sh"
 WINE="${WINE:-$ROOT/wine-install}"
 PREFIX="${PREFIX:-$ROOT/prefix}"
-DXMT="${DXMT:-$ROOT/dxmt-runtime}"
+DXMT_RUNTIME="${DXMT:-$DXMT_RUNTIME}"
+check_runtime_version
+DXMT="$DXMT_RUNTIME"
 DISABLED="$PREFIX/drive_c/windows/dxmt-native-disabled"
 
 backup_once() {

@@ -293,7 +293,7 @@ workaround all make it a lower-priority theory.
 The retained patch is:
 
 ```text
-patches/dxmt-v0.80-sanitize-output-eternal-return.patch
+patches/v0.80/sanitize-output.patch
 ```
 
 It adds an Eternal Return application profile and sanitizes active pixel-shader

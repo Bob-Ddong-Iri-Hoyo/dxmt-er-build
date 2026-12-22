@@ -3,10 +3,10 @@ set -euo pipefail
 
 ROOT="${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 DXMT_TAG="${DXMT_TAG:-v0.80}"
-DXMT_SRC="${DXMT_SRC:-$ROOT/sources/dxmt-$DXMT_TAG}"
+DXMT_SRC="${DXMT_SRC:-$ROOT/sources/dxmt-$DXMT_TAG-diagnostic}"
 WINE_PROJECT_ROOT="${WINE_PROJECT_ROOT:-$(cd "$ROOT/../wine-build" && pwd)}"
 CROSSOVER_BUILD="${CROSSOVER_BUILD:-$WINE_PROJECT_ROOT/build/crossover-26.1.0}"
-DIAGNOSTIC_PATCH="${DIAGNOSTIC_PATCH:-$ROOT/patches/dxmt-v0.80-crossover-26.1.0-er-diagnostic.patch}"
+DIAGNOSTIC_PATCH="${DIAGNOSTIC_PATCH:-$ROOT/patches/$DXMT_TAG/diagnostic.patch}"
 DXMT_BUILD="${DXMT_BUILD:-$ROOT/build-crossover-26.1.0-diagnostic}"
 DXMT_RUNTIME="${DXMT_RUNTIME:-$ROOT/dxmt-runtime-crossover-26.1.0-diagnostic}"
 
@@ -15,18 +15,7 @@ if [[ ! -d "$CROSSOVER_BUILD" ]]; then
   exit 1
 fi
 
-DXMT_TAG="$DXMT_TAG" DXMT_SRC="$DXMT_SRC" "$ROOT/scripts/fetch-dxmt.sh"
-
-if git -C "$DXMT_SRC" apply --reverse --check "$DIAGNOSTIC_PATCH" >/dev/null 2>&1; then
-  echo "Diagnostic patch already applied: $DIAGNOSTIC_PATCH"
-else
-  git -C "$DXMT_SRC" apply --check "$DIAGNOSTIC_PATCH"
-  git -C "$DXMT_SRC" apply "$DIAGNOSTIC_PATCH"
-  echo "Diagnostic patch applied: $DIAGNOSTIC_PATCH"
-fi
-
-git -C "$DXMT_SRC" diff --check
-
+export DXMT_TAG DXMT_SRC DIAGNOSTIC_PATCH
 WINE_BUILD="$CROSSOVER_BUILD" \
 DXMT_BUILD="$DXMT_BUILD" \
 DXMT_RUNTIME="$DXMT_RUNTIME" \

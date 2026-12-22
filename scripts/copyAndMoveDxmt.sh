@@ -3,7 +3,7 @@ set -eu
 
 if [ "$#" -ne 3 ]; then
     echo "usage: $0 <src> <dest> <move>" >&2
-    echo "example: $0 /path/to/dxmt-runtime/x86_64-windows /path/to/wine/lib/wine/x86_64-windows /path/to/old-dxmt" >&2
+    echo "example: $0 /path/to/dxmt-runtime/v0.81/x86_64-windows /path/to/wine/lib/wine/x86_64-windows /path/to/old-dxmt" >&2
     exit 1
 fi
 

@@ -1,6 +1,6 @@
 #define COBJMACROS
 #include <windows.h>
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,7 +25,36 @@ static HRESULT compile_shader(const char *source, const char *entry,
   return hr;
 }
 
-int main(void) {
+#ifdef ER_CHECK_SWAP
+static int check_swap(ID3D11Device *device, ID3D11DeviceContext *context, D3D_FEATURE_LEVEL level) {
+  ID3D11Device1 *dev = NULL;
+  ID3D11DeviceContext1 *ctx = NULL;
+  ID3DDeviceContextState *fresh = NULL, *saved = NULL;
+  D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  HRESULT hr = ID3D11Device_QueryInterface(device, &IID_ID3D11Device1, (void **)&dev);
+  if (FAILED(hr)) return failed("Device1", hr);
+  hr = ID3D11DeviceContext_QueryInterface(context, &IID_ID3D11DeviceContext1, (void **)&ctx);
+  if (FAILED(hr)) return failed("Context1", hr);
+  hr = ID3D11Device1_CreateDeviceContextState(dev, 0, &level, 1, D3D11_SDK_VERSION,
+                                             &IID_ID3D11Device, NULL, &fresh);
+  if (FAILED(hr) || !fresh) return failed("CreateDeviceContextState", hr);
+  ID3D11DeviceContext_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+  ID3D11DeviceContext1_SwapDeviceContextState(ctx, fresh, &saved);
+  if (!saved) return failed("save context", E_FAIL);
+  ID3D11DeviceContext_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+  ID3D11DeviceContext1_SwapDeviceContextState(ctx, saved, NULL);
+  ID3D11DeviceContext_IAGetPrimitiveTopology(context, &topology);
+  ID3DDeviceContextState_Release(saved);
+  ID3DDeviceContextState_Release(fresh);
+  ID3D11DeviceContext1_Release(ctx);
+  ID3D11Device1_Release(dev);
+  if (topology != D3D11_PRIMITIVE_TOPOLOGY_POINTLIST) return failed("restore context", E_FAIL);
+  puts("SwapDeviceContextState restored topology");
+  return 0;
+}
+#endif
+
+int main(int argc, char **argv) {
   static const char shader_source[] =
     "cbuffer Diagnostic : register(b0) { float trigger; float3 padding; };"
     "struct VSOut { float4 position : SV_Position; };"
@@ -34,8 +63,12 @@ int main(void) {
     "  VSOut o; o.position = float4(p[id], 0, 1); return o;"
     "}"
     "float4 ps_main(VSOut input) : SV_Target0 {"
+#ifdef ER_RUNTIME_TEST
+    "  return float4(trigger, padding);"
+#else
     "  float nonfinite = trigger / trigger;"
     "  return float4(nonfinite, 0, 0, 1);"
+#endif
     "}";
 
   HRESULT hr;
@@ -58,6 +91,9 @@ int main(void) {
   if (FAILED(hr))
     return failed("D3D11CreateDevice", hr);
 
+#ifdef ER_CHECK_SWAP
+  if (check_swap(device, context, feature_level)) goto cleanup;
+#endif
   hr = compile_shader(shader_source, "vs_main", "vs_5_0", &vs_blob);
   if (FAILED(hr)) {
     failed("D3DCompile(vs)", hr);
@@ -85,7 +121,11 @@ int main(void) {
   }
 
   {
+#ifdef ER_RUNTIME_TEST
+    const uint32_t zeros[4] = {0x7fc00000, 0x7f800000, 0xff800000, 0x3f000000};
+#else
     const float zeros[4] = {0, 0, 0, 0};
+#endif
     D3D11_BUFFER_DESC desc = {0};
     D3D11_SUBRESOURCE_DATA initial = {0};
     desc.ByteWidth = sizeof(zeros);
@@ -105,7 +145,11 @@ int main(void) {
     desc.Height = 1;
     desc.MipLevels = 1;
     desc.ArraySize = 1;
+#ifdef ER_RUNTIME_TEST
+    desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+#else
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+#endif
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET;
@@ -154,11 +198,21 @@ int main(void) {
     goto cleanup;
   }
   {
+#ifdef ER_RUNTIME_TEST
+    const uint32_t *p = (const uint32_t *)mapped.pData;
+    printf("pixel=%08x,%08x,%08x,%08x\n", p[0], p[1], p[2], p[3]);
+    const int control = argc == 2 && !strcmp(argv[1], "control");
+    const int correct = control
+      ? ((p[0] & 0x7fffffff) > 0x7f800000 && p[1] == 0x7f800000 && p[2] == 0xff800000)
+      : (!p[0] && !p[1] && !p[2]);
+    result = (correct && p[3] == 0x3f000000) ? 0 : 2;
+#else
     const uint8_t *pixel = (const uint8_t *)mapped.pData;
     printf("pixel=%u,%u,%u,%u expected=255,255,255,255\n",
            pixel[0], pixel[1], pixel[2], pixel[3]);
     result = (pixel[0] == 255 && pixel[1] == 255 &&
               pixel[2] == 255 && pixel[3] == 255) ? 0 : 2;
+#endif
   }
   ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)staging, 0);
 
